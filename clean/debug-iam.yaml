@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: debug-iam
+  namespace: vector
+  annotations:
+    # A MESMA role que você está tentando usar no Vector
+    iam.amazonaws.com/role: "arn:aws:iam::068169129386:role/VectorSQSRole"
+spec:
+  containers:
+  - name: debug
+    image: curlimages/curl
+    command: ["sleep", "3600"]

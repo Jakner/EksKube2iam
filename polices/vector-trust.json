@@ -1,0 +1,17 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": {
+        "Federated": "arn:aws:iam::068169129386:oidc-provider/oidc.eks.us-east-2.amazonaws.com/id/88C49215DD348B8A246CDE51F66CA04D"
+      },
+      "Action": "sts:AssumeRoleWithWebIdentity",
+      "Condition": {
+        "StringEquals": {
+          "oidc.eks.us-east-2.amazonaws.com/id/88C49215DD348B8A246CDE51F66CA04D:sub": "system:serviceaccount:default:vector-sa"
+        }
+      }
+    }
+  ]
+}

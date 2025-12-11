@@ -1,0 +1,28 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vector-config
+  namespace: vector
+data:
+  vector.yaml: |
+    sources:
+      sqs_source:
+        type: aws_sqs
+        queue_url: "https://sqs.us-east-2.amazonaws.com/068169129386/cloudtrail-s3-events"
+        region: "us-east-2"
+
+    transforms:
+      decode_json:
+        type: remap
+        inputs:
+          - sqs_source
+        source: |
+          . = parse_json!(.message)
+
+    sinks:
+      stdout:
+        type: console
+        inputs:
+          - decode_json
+        encoding:
+          codec: json

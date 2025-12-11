@@ -1,0 +1,35 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vector
+  namespace: vector
+  labels:
+    app: vector
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: vector
+  template:
+    metadata:
+      labels:
+        app: vector
+      annotations:
+        iam.amazonaws.com/role: "arn:aws:iam::068169129386:role/VectorSQSRole"
+    spec:
+      serviceAccountName: default
+      containers:
+        - name: vector
+          image: timberio/vector:0.36.0-debian
+          imagePullPolicy: IfNotPresent
+          args:
+            - "--config"
+            - "/etc/vector/vector.yaml"
+          volumeMounts:
+            - name: vector-config
+              mountPath: /etc/vector/vector.yaml
+              subPath: vector.yaml
+      volumes:
+        - name: vector-config
+          configMap:
+            name: vector-config

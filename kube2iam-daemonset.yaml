@@ -1,0 +1,33 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: kube2iam
+  namespace: kube-system
+spec:
+  selector:
+    matchLabels:
+      name: kube2iam
+  template:
+    metadata:
+      labels:
+        name: kube2iam
+    spec:
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      serviceAccountName: kube2iam
+      containers:
+        - name: kube2iam
+          image: jtblin/kube2iam:0.12.0
+          args:
+            - "--host-interface=eni+"
+            - "--use-imdsv2"
+            - "--iptables=true"
+            - "--auto-discover-base-arn"
+            - "--verbose"
+          securityContext:
+            privileged: true
+          env:
+            - name: HOST_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP

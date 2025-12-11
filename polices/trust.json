@@ -1,0 +1,12 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "arn:aws:iam::068169129386:role/eksctl-kube2iam-test-nodegroup-ng--NodeInstanceRole-cVqB8nimOcJA"
+      },
+      "Action": "sts:AssumeRole"
+    }
+  ]
+}

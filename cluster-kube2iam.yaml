@@ -1,0 +1,24 @@
+apiVersion: eksctl.io/v1alpha5
+kind: ClusterConfig
+
+metadata:
+  name: kube2iam
+  region: us-east-2
+  version: "1.30"
+
+iam:
+  withOIDC: false   # kube2iam usa IMDS e NÃO IRSA
+
+nodeGroups:
+  - name: ng-kube2iam
+    instanceType: t3.small
+    desiredCapacity: 2
+    amiFamily: AmazonLinux2
+
+    # 🔥 IMPORTANTE: kube2iam precisa IMDSv2 ativo e acessível pelos pods
+    disableIMDSv1: true        # agora PODE habilitar IMDSv2 com kube2iam 0.12.0
+    disablePodIMDS: false      # se true, kube2iam quebra – mantenha false
+
+    ssh:
+      allow: true
+      publicKeyName: eks-key

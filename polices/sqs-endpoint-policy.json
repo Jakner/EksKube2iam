@@ -1,0 +1,18 @@
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Effect": "Allow",
+            "Principal": "*",
+            "Action": [
+                "sqs:SendMessage",
+                "sqs:ReceiveMessage",
+                "sqs:GetQueueUrl",
+                "sqs:GetQueueAttributes",
+                "sqs:DeleteMessage",
+                "sqs:DeleteMessageBatch"
+            ],
+            "Resource": "arn:aws:sqs:us-east-2:068169129386:cloudtrail-s3-events"
+        }
+    ]
+}
