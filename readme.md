@@ -1,283 +1,54 @@
-# Vector + SQS + EKS (kube2iam IMDSv2) – Log Pipeline
+# AWS CloudTrail → SQS → Vector Log Pipeline on EKS
 
-Este repositório documenta a configuração de um pipeline de logs utilizando:
+A reference implementation of a centralized audit-log pipeline: **CloudTrail events land in S3, get queued in SQS, and are consumed and parsed by [Vector](https://vector.dev/) running inside an EKS cluster** — with pod-level AWS credentials handled by `kube2iam` instead of long-lived static keys.
 
-- **AWS CloudTrail → S3 → SQS → Vector → stdout/API**
-- **EKS com kube2iam (IMDSv2)** para fornecer permissões AWS ao pod
-- **Vector API habilitada** para monitoramento via `vector top`
-- **Service LoadBalancer** para acesso externo ao painel de monitoramento
+```
+CloudTrail ──▶ S3 ──▶ SQS ──▶ [ Vector pod on EKS ] ──▶ stdout / Vector API (:8686)
+                                       ▲
+                                 kube2iam DaemonSet
+                              (IMDSv2 → IAM role per pod)
+```
 
----
+## Why kube2iam
 
-## 🚀 Arquitetura
+Instead of baking AWS credentials into the Vector pod or attaching a broad IAM role to every node, `kube2iam` intercepts the pod's IMDS calls and hands back credentials scoped to the IAM role annotated on that specific pod. The Vector pod only ever gets the SQS permissions it actually needs (`ReceiveMessage`, `GetQueueAttributes`, `DeleteMessage`) — nothing else on the node can assume that role.
 
+## What's in this repo
 
-O Vector consome eventos de S3 enviados ao SQS e realiza parsing/decodificação do CloudTrail.
+| Path | Purpose |
+|---|---|
+| `cluster-kube2iam.yaml` | `eksctl` cluster config — IMDSv2 enforced (`disableIMDSv1: true`), `t3.small` nodes across two AZs |
+| `kube2iam-daemonset.yaml` | `kube2iam` DaemonSet deployed to `kube-system`, intercepts IMDS requests |
+| `kube2iam-rbac.yaml` | RBAC for kube2iam to read pod annotations |
+| `vector-deployment.yaml` | Vector deployment, pod annotated with the IAM role to assume via kube2iam |
+| `vector-config-fixed.yaml` / `vector.yaml` | Vector config — SQS source, VRL `remap` transform to parse CloudTrail JSON, console sink |
+| `vector-api-service.yaml` | LoadBalancer service exposing the Vector API (`:8686`) so `vector top` can be run against the live pipeline from a laptop |
+| `test-pod.yaml`, `vector-test.yaml` | Scratch pods for verifying IMDS credentials and pipeline output |
+| `polices/` | IAM policy documents |
 
----
+## Quick start
 
-## 📌 Pré-requisitos
+Prerequisites: AWS CLI, `kubectl`, `eksctl`, and IAM permissions to create the cluster/roles below.
 
-- AWS CLI configurado  
-- kubectl  
-- eksctl  
-- Conta AWS com permissões para IAM, EC2, EKS  
-- Par de chaves SSH (`eks-key`) se quiser acessar os nodes  
+1. Create the EKS cluster: `eksctl create cluster -f cluster-kube2iam.yaml`
+2. Create the `vector`, `kube-system`, and `kube2iam` namespaces
+3. Deploy `kube2iam` (DaemonSet + RBAC) to `kube-system`
+4. Deploy the Vector ConfigMap and Deployment, annotated with the IAM role ARN
+5. Generate a CloudTrail event to test end-to-end (e.g. `aws s3 ls`, `aws ec2 describe-instances`), then watch it flow through with `kubectl logs` or `vector top` against the exposed API
 
----
+Cleanup: `eksctl delete cluster -f cluster-kube2iam.yaml`
 
-📁 Criar namespace para o Vector
+## Troubleshooting
 
-Antes de aplicar qualquer recurso do Vector:
+If the pipeline doesn't show events flowing through, check credentials before checking Vector's config — this is the failure mode kube2iam setups run into most:
 
-kubectl create namespace vector
+- **Verify the pod actually got IAM credentials from kube2iam**, not just that kube2iam is running: from inside the Vector pod, hit the IMDS endpoint (`curl http://169.254.169.254/latest/meta-data/iam/security-credentials/`) and confirm it returns the annotated role name, not a 404 or the node's own role.
+- **Check the pod's IAM role annotation** matches the role kube2iam is configured to hand out — a typo here silently falls through to no credentials rather than an obvious error.
+- **Confirm SQS permissions** on the role itself (`ReceiveMessage`, `GetQueueAttributes`, `DeleteMessage`) — a pod with valid credentials but the wrong policy fails at the SQS call, not at the IMDS step, so check both layers separately.
+- Use `test-pod.yaml` / `vector-test.yaml` as minimal repro pods to isolate whether an issue is IAM/credentials vs. Vector config.
 
-📁 Criar namespace para o Kube2Iam
+## Status
 
-Antes de aplicar qualquer recurso do Kube2Iam:
+This is a working reference implementation, not a production-hardened deployment: single Vector replica (no HA), `stdout` sink for demo purposes (a real deployment would ship to OpenSearch/Elasticsearch/Loki/Kafka instead), and minimal RBAC. The architecture — IAM-scoped pod credentials via kube2iam, SQS as a durable buffer in front of the log processor — is the part meant to generalize to a production setup.
 
-kubectl create namespace kube-system
-
-📁 Criar namespace para o serviceAccountName
-
-Antes de aplicar qualquer recurso do serviceAccountName:
-
-kubectl create namespace kube2iam
-kubectl apply -f vector-test.yaml
-
-
-📦 Deploy do kube2iam (namespace kube-system)
-
-O kube2iam sempre roda no namespace kube-system, porque atua como DaemonSet interceptando chamadas IMDS nos nós.
-
-Aplicar:
-
-kubectl apply -f kube2iam.yaml -n kube-system
-
-
-Verificar:
-
-kubectl get pods -n kube-system | grep kube2iam
-
-
-
-
-
-## 🏗️ Criando o cluster EKS com kube2iam + IMDSv2
-
-```yaml
-apiVersion: eksctl.io/v1alpha5
-kind: ClusterConfig
-
-metadata:
-  name: kube2iam-test
-  region: us-east-2
-  version: "1.30"
-
-iam:
-  withOIDC: false  # kube2iam usa IMDS
-
-nodeGroups:
-  - name: ng-kube2iam
-    instanceType: t3.small
-    desiredCapacity: 2
-    amiFamily: AmazonLinux2
-    disableIMDSv1: true        # IMDSv2 obrigatório
-    disablePodIMDS: false
-    ssh:
-      allow: true
-      publicKeyName: eks-key
-
-Criar cluster:
-
-eksctl create cluster -f cluster.yaml
-
-🔐 Criando Role e Policy para o Vector (SQS)
-
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Effect": "Allow",
-      "Action": [
-        "sqs:ReceiveMessage",
-        "sqs:GetQueueAttributes",
-        "sqs:GetQueueUrl",
-        "sqs:DeleteMessage",
-        "sqs:DeleteMessageBatch"
-      ],
-      "Resource": "arn:aws:sqs:us-east-2:<ACCOUNT_ID>:cloudtrail-s3-events"
-    }
-  ]
-}
-
-Criar policy e role:
-
-aws iam create-policy --policy-name VectorSQSPolicy --policy-document file://policy.json
-aws iam create-role --role-name VectorSQSRole \
-  --assume-role-policy-document file://trust.json
-aws iam attach-role-policy --role-name VectorSQSRole \
-  --policy-arn arn:aws:iam::<ACCOUNT_ID>:policy/VectorSQSPolicy
-
-
-📦 Deploy do kube2iam
-
-kubectl apply -f https://raw.githubusercontent.com/jtblin/kube2iam/master/deployments/k8s/kube2iam.yaml
-
-
-📁 ConfigMap do Vector (vector.yaml)
-
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: vector-config
-  namespace: vector
-data:
-  vector.yaml: |
-    api:
-      enabled: true
-      address: 0.0.0.0:8686
-
-    sources:
-      sqs_source:
-        type: aws_sqs
-        queue_url: "https://sqs.us-east-2.amazonaws.com/<ACCOUNT_ID>/cloudtrail-s3-events"
-        region: "us-east-2"
-
-    transforms:
-      decode_cloudtrail:
-        type: remap
-        inputs: [sqs_source]
-        source: |
-          . = parse_json!(.message)
-          if exists(.Message) { .Message = parse_json!(.Message) }
-          if exists(.Message.Records) {
-            .records = .Message.Records
-            if exists(.Message.Records[0].Sns.Message) {
-              .cloudtrail_raw = parse_json!(.Message.Records[0].Sns.Message)
-            }
-          }
-          if exists(.records[0].s3) { .cloudtrail_raw = .records[0] }
-          del(.Message)
-          del(.records)
-          .cloudtrail = .cloudtrail_raw
-          del(.cloudtrail_raw)
-
-    sinks:
-      stdout:
-        type: console
-        inputs: [decode_cloudtrail]
-        encoding:
-          codec: json
-Aplicar:
-
-kubectl apply -f vector-config.yaml
-
-
-🚀 Deployment do Vector
-
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: vector
-  namespace: vector
-spec:
-  replicas: 1
-  selector:
-    matchLabels:
-      app: vector
-  template:
-    metadata:
-      labels:
-        app: vector
-      annotations:
-        iam.amazonaws.com/role: "arn:aws:iam::<ACCOUNT_ID>:role/VectorSQSRole"
-    spec:
-      containers:
-        - name: vector
-          image: timberio/vector:0.36.0-debian
-          volumeMounts:
-            - name: vector-config
-              mountPath: /etc/vector/vector.yaml
-              subPath: vector.yaml
-      volumes:
-        - name: vector-config
-          configMap:
-            name: vector-config
-Deploy:
-
-kubectl apply -f vector-deploy.yaml
-
-📡 Habilitar acesso externo à API do Vector (vector top)
-
-apiVersion: v1
-kind: Service
-metadata:
-  name: vector-api
-  namespace: vector
-spec:
-  type: LoadBalancer
-  selector:
-    app: vector
-  ports:
-    - name: api
-      port: 8686
-      targetPort: 8686
-
-Aplicar:
-kubectl apply -f vector-api.yaml
-
-
-Obter URL:
-kubectl get svc -n vector
-
-📊 Usando o Vector Top
-
-Instale o Vector localmente, depois rode:
-
-vector top --url http://<ELB_DNS>:8686
-
-
-🧪 Testando o pipeline
-
-Gerar eventos CloudTrail manualmente:
-
-aws s3 ls
-aws ec2 describe-instances
-aws iam list-users
-
-
-Ver logs saindo pelo Vector:
-
-kubectl logs -f deploy/vector -n vector
-
-
-🛠️ Troubleshooting rápido
-Vector não consome SQS
-
-Veja se há erros:
-
-kubectl logs deploy/vector -n vector | grep -i error
-
-
-Verifique Role no pod:
-
-kubectl exec -it deploy/vector -n vector -- curl http://169.254.169.254/latest/meta-data/iam/security-credentials/
-
-API do Vector inacessível
-
-Valide bind:
-
-kubectl exec -it deploy/vector -n vector -- ss -lntp
-
-
-📚 Referências
-
-https://vector.dev
-https://github.com/jtblin/kube2iam
-AWS CloudTrail + S3 + SQS
-
-
-destruir o cluster
-
-eksctl delete cluster --region=us-east-2 --name=<NomeDoCluster>
+See [`gcp-vector-iam-integration`](https://github.com/Jakner/gcp-vector-iam-integration) for the equivalent pipeline built on GCP (Pub/Sub + GKE instead of SQS + EKS).
